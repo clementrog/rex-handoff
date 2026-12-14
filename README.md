@@ -2,6 +2,8 @@
 
 Your agent hit its usage limit in the middle of a task. Open the command palette in [Rex](https://www.superlogical.com/rex/), run "Handoff to Another Agent…", and the other agent opens in a new tab, in the same folder, already told what the first one was doing. You paste nothing.
 
+![Rex with Claude Code stopped on its usage limit, and the command palette open on "Handoff to Another Agent…"](handoff.png)
+
 It works both ways, from Claude Code to Codex and from Codex to Claude Code. If you also have Antigravity (`agy`) or Grok installed, they are in the list too.
 
 ## What you need
