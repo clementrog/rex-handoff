@@ -1,0 +1,197 @@
+#!/bin/sh
+# rex-handoff: hand a Rex tab's agent over to another one. On a tab where
+# Claude Code or Codex stopped (on its usage limit, say), it opens another
+# agent in a new tab, in the same Rex session and folder, with a first prompt
+# that briefs it on the stopped agent's last reply. Nothing to paste.
+#
+#   rex-handoff [--print] [--to <agent>] [block]
+#                         the tab: <block>, else REX_BLOCK. --to names who
+#                         takes over, one line of --agents. Without it: the
+#                         other of Claude Code and Codex.
+#   rex-handoff --agents [block]
+#                         the agents installed, one per line, the other
+#                         agent first: codex, claude, agy, grok.
+#
+# --print shows the new tab's command and first prompt. It opens nothing and
+# writes nothing.
+#
+# The briefing: the stopped agent's last reply, read off the tab, goes in the
+# first prompt, with where that agent keeps its session files. When the
+# pick-up skill is installed (github.com/clementrog/skills), Claude Code and
+# Codex use it instead: the reply is kept in ~/.cache/rex-handoff/reply-*.txt
+# (mode 600, removed after a week) and pick-up finds the session from it.
+# The reply is never printed.
+set -eu
+
+print=; list=; to=
+if [ "${1:-}" = "--agents" ]; then list=1; shift; fi
+if [ "${1:-}" = "--print" ]; then print=1; shift; fi
+if [ "${1:-}" = "--to" ]; then to=${2:-}; shift 2 2>/dev/null || shift $#; fi
+case "${1:-}" in -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+die() { echo "rex-handoff: $*" >&2; exit 1; }
+case "$to" in ""|claude|codex|agy|grok) ;; *) die "--to takes claude, codex, agy or grok, not '$to'" ;; esac
+
+# An agent's command as the user's shell finds it: this PATH, else the login
+# shell's (Rex starts helpers with a bare PATH).
+login_shell=${SHELL:-$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{ print $2 }')}
+find_bin() {
+  command -v "$1" 2>/dev/null && return 0
+  [ -x "${login_shell:-/nonexistent}" ] || return 1
+  found=$("$login_shell" -ilc "command -v $1" </dev/null 2>/dev/null | grep '^/' | tail -1) || return 1
+  [ -x "$found" ] && echo "$found"
+}
+
+rex=$(command -v rex 2>/dev/null) || rex='/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+[ -x "$rex" ] || die "Rex is not installed"
+jq=$(command -v jq 2>/dev/null) || jq=/usr/bin/jq
+[ -x "$jq" ] || die "jq is missing: macOS 15 has it, or brew install jq"
+
+block=${1:-${REX_BLOCK:-}}
+[ -n "$block" ] || die "no tab: run it in a Rex tab, or name a block"
+session=$("$rex" block inspect "$block" --json 2>/dev/null | "$jq" -r '.session_id // empty') || session=
+[ -n "$session" ] || die "Rex does not know the tab $block"
+
+# Which agent runs there: the tab's own process, then what it started,
+# nearest first (a Claude Code that runs `codex exec` for a review is Claude).
+proc=$("$rex" block call -s "$session" -b "$block" process 2>/dev/null) || die "could not read what runs in the tab"
+from=; pid=
+todo=$(printf '%s' "$proc" | "$jq" -r '.child.pid // .foreground.pid // empty')
+while [ -z "$from" ] && [ -n "$todo" ]; do
+  next=
+  for p in $todo; do
+    name=$(ps -o command= -p "$p" 2>/dev/null | awk '{ sub(".*/", "", $1); print $1 }')
+    case $name in claude|codex) from=$name; pid=$p; break ;; esac
+    # -a: macOS pgrep skips its own ancestors, so run inside the tab it
+    # would not see the agent that runs it.
+    next="$next $(pgrep -a -P "$p" | tr '\n' ' ')"
+  done
+  todo=$(echo $next)
+done
+[ -n "$from" ] || die "no Claude Code or Codex runs in this tab"
+
+if [ "$from" = claude ]; then
+  from_name="Claude Code"; other=codex; home_var=CLAUDE_CONFIG_DIR
+else
+  from_name=Codex; other=claude; home_var=CODEX_HOME
+fi
+cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+[ -d "$cwd" ] || cwd=$(printf '%s' "$proc" | "$jq" -r '.foreground.cwd // empty')
+[ -d "$cwd" ] || die "could not read the folder $from_name runs in"
+
+if [ -n "$list" ]; then
+  for a in "$other" "$from"; do find_bin "$a" >/dev/null && echo "$a"; done
+  find_bin agy >/dev/null && echo agy
+  { find_bin grok >/dev/null || [ -x "$HOME/.grok/bin/grok" ]; } && echo grok
+  exit 0
+fi
+
+# An agent started with its own home (CLAUDE_CONFIG_DIR, CODEX_HOME) keeps
+# its sessions there.
+home=$(ps eww -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$home_var=//p" | head -1)
+case "$home" in "$HOME/.claude"|"$HOME/.codex") home= ;; esac
+
+# The last reply on the tab: the last block that starts with the agent's
+# mark (⏺ Claude Code, • Codex) and runs on over indented lines, holds no
+# tool output (⎿ └) and has at least 12 words.
+reply=$("$rex" capture -s "$session" -b "$block" --trim 2>/dev/null | tail -n 600 | LC_ALL=C awk '
+  function close_block(  n, w) {
+    n = split(text, w, /[ \n]+/); if (n && w[n] == "") n--
+    if (open && !tool && n >= 12) keep = text
+    open = 0; tool = 0; text = ""
+  }
+  /^(⏺|•) / { close_block(); open = 1; sub(/^[^ ]+ /, ""); text = $0; next }
+  open && /^( |$)/ { if ($0 ~ /⎿|└/) tool = 1; sub(/^  /, ""); text = text "\n" $0; next }
+  { close_block() }
+  END { close_block(); printf "%s", keep }')
+words=$(printf '%s' "$reply" | wc -w | tr -d ' ')
+
+[ -n "$to" ] || to=$other
+dir=$HOME/.cache/rex-handoff
+file=$dir/reply-$(date +%Y%m%d-%H%M%S)-$$.txt
+keep=
+intro="The $from_name session in this folder ($cwd) stopped, most likely on its usage limit."
+# Where the stopped agent keeps its sessions.
+if [ "$from" = claude ]; then
+  where="its session is the newest .jsonl file in ${home:-$HOME/.claude}/projects/$(printf '%s' "$cwd" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')/ (one JSON event per line)"
+else
+  where="its session is the newest rollout-*.jsonl file under ${home:-$HOME/.codex}/sessions/<year>/<month>/<day>/ whose first line names this folder as its cwd (one JSON event per line)"
+fi
+plain_prompt() {
+  prompt="$intro${1:+ $1} Carry on with its work from where it stopped, and check the folder's state first (git status, recent changes)."
+  [ -z "$2" ] || prompt="$prompt If you need more than what follows, $2."
+  if [ "$words" -gt 0 ]; then
+    shown="$prompt Its last reply, read off its Rex tab: <$words words, not printed>"
+    prompt="$prompt Its last reply, read off its Rex tab:
+
+$reply"
+  else
+    prompt="$prompt Its tab showed no reply I could read."
+    shown=$prompt
+  fi
+}
+
+case $to in
+  claude|codex)
+    bin=$(find_bin "$to") || die "$to is not installed"
+    if [ "$to" = claude ]; then
+      to_name="Claude Code"; call=/pick-up
+      skill=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/pick-up/SKILL.md
+    else
+      to_name=Codex; call='$pick-up'
+      skill=${CODEX_HOME:-$HOME/.codex}/skills/pick-up/SKILL.md
+      [ -f "$skill" ] || skill=$HOME/.agents/skills/pick-up/SKILL.md
+    fi
+    if [ -f "$skill" ]; then
+      match="--agent $from${home:+ --home $home}"
+      if [ "$words" -gt 0 ]; then
+        keep=1
+        prompt="$call $intro Its last reply, read off its Rex tab, is in $file: use that file as the pasted reply (match --paste-file $file $match). If that finds nothing, it is the latest $from_name session of this folder (list $match --cwd $cwd)."
+      else
+        prompt="$call $intro Its tab showed no reply I could read: it is the latest $from_name session of this folder (list $match --cwd $cwd)."
+      fi
+      prompt="$prompt Recover it, then carry on with its work from where it stopped."
+      shown=$prompt
+    else
+      plain_prompt "" "$where"
+    fi
+    set -- "$bin" "$prompt" ;;
+  agy)
+    to_name="Antigravity (agy)"
+    bin=$(find_bin agy) || die "agy is not installed"
+    plain_prompt "You cannot read that session." ""
+    set -- "$bin" -i "$prompt" ;;
+  grok)
+    to_name=Grok
+    bin=$(find_bin grok || echo "$HOME/.grok/bin/grok")
+    [ -x "$bin" ] || die "grok is not installed"
+    plain_prompt "You cannot read that session." ""
+    set -- "$bin" "$prompt" ;;
+esac
+# Through the login shell, as one of the user's own tabs would run it: the
+# agent's tools need its PATH (node, git), not the helper's.
+shell=${login_shell:-/bin/zsh}
+
+if [ -n "$print" ]; then
+  echo "rex-handoff: $from_name → $to_name, in $cwd"
+  if [ -n "$keep" ]; then echo "reply: $words words, would be kept in $file"; else echo "reply: $words words, no file kept"; fi
+  echo "tab: rex window new -s $session $to -c $cwd --shell $shell --interactive --json -- $1 <prompt>"
+  echo "prompt: $shown"
+  exit 0
+fi
+
+if [ -n "$keep" ]; then
+  umask 077
+  mkdir -p "$dir"
+  find "$dir" -name 'reply-*.txt' -mtime +7 -delete 2>/dev/null || true
+  printf '%s\n' "$reply" > "$file"
+fi
+tab=$("$rex" window new -s "$session" "$to" -c "$cwd" --shell "$shell" --interactive --json -- "$@" 2>/dev/null) || die "Rex did not open $to_name's tab"
+# From the palette (REX_CLIENT): show the new tab on the app the command came
+# from. Asked twice: the app can miss a select of a tab it does not know yet.
+window=$(printf '%s' "$tab" | "$jq" -r '.window_id // empty' 2>/dev/null) || window=
+if [ -n "${REX_CLIENT:-}" ] && [ -n "$window" ]; then
+  "$rex" -C "$REX_CLIENT" do session.select session_id="$session" window_id="$window" >/dev/null 2>&1 || true
+  sleep 0.4
+  "$rex" -C "$REX_CLIENT" do session.select session_id="$session" window_id="$window" >/dev/null 2>&1 || true
+fi
+echo "rex-handoff: $to_name started in a new tab, on $from_name's last reply"
