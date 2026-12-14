@@ -186,10 +186,11 @@ if [ -n "$print" ]; then
   exit 0
 fi
 
+# Every handoff deletes the saved replies over a week old.
+[ -d "$dir" ] && { find "$dir" -name 'reply-*.txt' -mtime +7 -delete 2>/dev/null || true; }
 if [ -n "$keep" ]; then
   umask 077
   mkdir -p "$dir"
-  find "$dir" -name 'reply-*.txt' -mtime +7 -delete 2>/dev/null || true
   printf '%s\n' "$reply" > "$file"
 fi
 tab=$("$rex" window new -s "$session" "$to" -c "$cwd" --shell "$shell" --interactive --json -- "$@" 2>/dev/null) || die "Rex did not open $to_name's tab"
