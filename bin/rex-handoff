@@ -19,7 +19,8 @@
 # first prompt, with where that agent keeps its session files. When the
 # pick-up skill is installed (github.com/clementrog/skills), Claude Code and
 # Codex use it instead: the reply is kept in ~/.cache/rex-handoff/reply-*.txt
-# (mode 600, removed after a week) and pick-up finds the session from it.
+# (mode 600; each handoff deletes those over a week old) and pick-up
+# finds the session from it.
 # The reply is never printed.
 set -eu
 
@@ -91,18 +92,23 @@ home=$(ps eww -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$home
 case "$home" in "$HOME/.claude"|"$HOME/.codex") home= ;; esac
 
 # The last reply on the tab: the last block that starts with the agent's
-# mark (⏺ Claude Code, • Codex) and runs on over indented lines, holds no
-# tool output (⎿ └) and has at least 12 words.
-reply=$("$rex" capture -s "$session" -b "$block" --trim 2>/dev/null | tail -n 600 | LC_ALL=C awk '
+# mark (⏺ Claude Code, • Codex), runs on over indented lines and holds no
+# tool output (⎿ └). pick-up needs 12 words to match a session, so it gets
+# the last reply that long; a plain briefing gets the last one, however short.
+screen=$("$rex" capture -s "$session" -b "$block" --trim 2>/dev/null | tail -n 600)
+last_reply() {
+  printf '%s\n' "$screen" | LC_ALL=C awk -v min="$1" '
   function close_block(  n, w) {
     n = split(text, w, /[ \n]+/); if (n && w[n] == "") n--
-    if (open && !tool && n >= 12) keep = text
+    if (open && !tool && n >= min) keep = text
     open = 0; tool = 0; text = ""
   }
   /^(⏺|•) / { close_block(); open = 1; sub(/^[^ ]+ /, ""); text = $0; next }
   open && /^( |$)/ { if ($0 ~ /⎿|└/) tool = 1; sub(/^  /, ""); text = text "\n" $0; next }
   { close_block() }
-  END { close_block(); printf "%s", keep }')
+  END { close_block(); printf "%s", keep }'
+}
+reply=$(last_reply 1)
 words=$(printf '%s' "$reply" | wc -w | tr -d ' ')
 
 [ -n "$to" ] || to=$other
@@ -142,6 +148,7 @@ case $to in
       [ -f "$skill" ] || skill=$HOME/.agents/skills/pick-up/SKILL.md
     fi
     if [ -f "$skill" ]; then
+      reply=$(last_reply 12); words=$(printf '%s' "$reply" | wc -w | tr -d ' ')
       match="--agent $from${home:+ --home $home}"
       if [ "$words" -gt 0 ]; then
         keep=1

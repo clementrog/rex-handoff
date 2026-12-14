@@ -1,8 +1,8 @@
 -- rex-handoff: "Handoff to Another Agent…" in Rex's command palette (⇧⌘P).
 -- On the tab where Claude Code or Codex stopped (on its usage limit, say),
 -- it asks which agent takes over, then opens it in a new tab in the same
--- folder, briefed on the stopped agent's last reply. With only one other
--- agent installed, it hands off straight away.
+-- folder, briefed on the stopped agent's last reply. With only one agent
+-- installed, it hands off to it straight away.
 --
 -- In ~/.config/rex/init.lua, with this folder in ~/.config/rex/plugins/handoff:
 --   require("plugins.handoff").setup()

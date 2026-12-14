@@ -15,7 +15,7 @@ In a Rex tab:
 
 ```sh
 git clone https://github.com/clementrog/rex-handoff ~/.config/rex/plugins/handoff
-echo 'require("plugins.handoff").setup()' >> ~/.config/rex/init.lua
+printf '\nrequire("plugins.handoff").setup()\n' >> ~/.config/rex/init.lua
 rex config reload
 ```
 
@@ -23,11 +23,11 @@ Run `rex config reload` in a Rex tab: Rex puts its `rex` command on the PATH of 
 
 ## Use
 
-On the tab where the agent stopped, press ⇧⌘P, type "handoff" and pick who takes over. With only one other agent installed, it hands off straight away.
+On the tab where the agent stopped, press ⇧⌘P, type "handoff" and pick who takes over. The other agent is first in the list, so Enter is enough. With only one agent installed, it hands off to it straight away.
 
 The new agent's first message holds the stopped agent's last reply, read off the tab, and where that agent keeps its session files, in case it needs more. It checks the folder's state, then carries on.
 
-With the [pick-up skill](https://github.com/clementrog/skills) installed, Claude Code and Codex use it to find the stopped session and read it whole. The reply then sits in `~/.cache/rex-handoff`, readable by you only, and is deleted after a week.
+With the [pick-up skill](https://github.com/clementrog/skills) installed, Claude Code and Codex use it to find the stopped session and read it whole. The reply is then saved in `~/.cache/rex-handoff`, readable by you only. Each handoff deletes the saved replies older than a week.
 
 ## From the command line
 
